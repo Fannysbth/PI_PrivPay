@@ -32,6 +32,36 @@ function alternation(repeats, first = 'baseline') {
   return order.map((mode, index) => ({ run: index + 1, mode }));
 }
 
+/**
+ * M7-F: redo ONE official run (for example `realistic:6`) without repeating the session. The mode is the one the alternation gave that run,
+ * so the redo is the same condition as the run it replaces. Pace and run number are checked strictly.
+ */
+function parseRedo(spec) {
+  const match = /^(saturation|realistic):([1-9]\d?)$/.exec(String(spec));
+  const run = match === null ? 0 : Number(match[2]);
+  if (match === null || run > OFFICIAL.repeats * 2) throw new RangeError('--redo must look like realistic:6 (pace:run, run 1 to ' + String(OFFICIAL.repeats * 2) + ')');
+  return { pace: match[1], run };
+}
+
+function redoEntry(spec) {
+  const { pace, run } = parseRedo(spec);
+  const entry = alternation(OFFICIAL.repeats).find((e) => e.run === run);
+  return { pace, run, mode: entry.mode };
+}
+
+/** M7-F: a k6 summary counts only if requests were measured. k6 writes a summary of zeros when setup() fails (run 16, 2026-11-13). */
+function k6HasTraffic(k6) {
+  const count = k6?.metrics?.['http_reqs{scenario:measure,target:kong}']?.count;
+  return typeof count === 'number' && count > 0;
+}
+
+/** M7-F: container logs kept for a failed run lose bearer tokens and JWT-shaped strings first (no secret or JWT in any file). */
+function redactLogs(text) {
+  return String(text)
+    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [redacted]')
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[jwt]');
+}
+
 /** Seconds of a k6 duration such as 60s, 5m or 0s (the only units the runner accepts). */
 function seconds(duration) {
   const match = /^(\d+)(s|m)$/.exec(duration);
@@ -123,4 +153,4 @@ function errorQueries() {
   return { http5xxByInstance: 'sum by (instance) (privpay_http_requests_total{status=~"5.."})' };
 }
 
-module.exports = { resourceWindow, assertLanIp, lanTarget, errorQueries, K6_IMAGE, OFFICIAL, PACES, pacesFor, SERVICE_LABEL, alternation, seconds, isOfficialShape, k6DockerArgs, resourceQueries };
+module.exports = { parseRedo, redoEntry, k6HasTraffic, redactLogs, resourceWindow, assertLanIp, lanTarget, errorQueries, K6_IMAGE, OFFICIAL, PACES, pacesFor, SERVICE_LABEL, alternation, seconds, isOfficialShape, k6DockerArgs, resourceQueries };
