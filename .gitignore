@@ -81,3 +81,7 @@ __pycache__/
 /docs/hasil.zip
 /docs/hasil/kinerja/resmi/
 /docs/hasil/kinerja/resmii/
+
+# Internal working notes: kept locally, never pushed (decision Fanny 2026-12-09)
+/docs/log/
+/docs/panduan/
