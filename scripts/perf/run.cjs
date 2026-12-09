@@ -12,6 +12,8 @@
 //   --only <mode>      run one mode only, repeats times      --vus N --warmup 60s --duration 300s
 //   --pace saturation|realistic   no pause between requests (default) or a random 0.5 to 1.5 s pause (M7-B); --official runs both, separately
 //   --official         the Metodologi parameters; label `resmi`
+//   --redo pace:run    M7-F (with --official only): redo that ONE official run, e.g. `--official --redo realistic:6`; the mode is the one the
+//                      alternation gave that run. Move the failed file out of resmi/ first (it is never overwritten: a second file would get a time suffix).
 //   --keep             leave the last stack running (default: `down -v` after each run)
 //   --remote-k6        M7-D (N-61): k6 runs on a SECOND laptop (docs/hasil/kinerja/RUNBOOK-dua-mesin.md). The stack is also published on the one LAN
 //                      address in PRIVPAY_LAN_IP (deploy/measure/compose.lan.yml: Kong and Keycloak only). M7-E: the runner prints ONE PowerShell
@@ -34,7 +36,7 @@ const GB = 1024 ** 3;
 const ABORT_BELOW = 0.5 * GB;
 
 function parse(argv) {
-  const o = { repeats: 1, first: 'baseline', only: undefined, vus: 10, warmup: '0s', duration: '60s', pace: 'saturation', official: false, keep: false, remote: false, peerIp: undefined, uploadTimeout: undefined, bDir: undefined };
+  const o = { repeats: 1, first: 'baseline', only: undefined, redo: undefined, vus: 10, warmup: '0s', duration: '60s', pace: 'saturation', official: false, keep: false, remote: false, peerIp: undefined, uploadTimeout: undefined, bDir: undefined };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     const next = () => argv[++i];
@@ -46,6 +48,7 @@ function parse(argv) {
     else if (a === '--duration') o.duration = next();
     else if (a === '--pace') o.pace = next();
     else if (a === '--official') o.official = true;
+    else if (a === '--redo') o.redo = next();
     else if (a === '--keep') o.keep = true;
     else if (a === '--remote-k6') o.remote = true;
     else if (a === '--peer-ip') o.peerIp = next();
@@ -53,8 +56,10 @@ function parse(argv) {
     else if (a === '--b-dir') o.bDir = next();
     else throw new RangeError(`unknown option ${a}`);
   }
-  const given = argv.filter((a) => a.startsWith('--') && a !== '--official' && a !== '--keep' && a !== '--remote-k6' && a !== '--peer-ip' && a !== '--upload-timeout' && a !== '--b-dir');
-  if (o.official && given.length > 0) throw new RangeError('--official takes no other option (only --keep, --remote-k6, --peer-ip, --upload-timeout and --b-dir)');
+  const given = argv.filter((a) => a.startsWith('--') && a !== '--official' && a !== '--redo' && a !== '--keep' && a !== '--remote-k6' && a !== '--peer-ip' && a !== '--upload-timeout' && a !== '--b-dir');
+  if (o.official && given.length > 0) throw new RangeError('--official takes no other option (only --redo, --keep, --remote-k6, --peer-ip, --upload-timeout and --b-dir)');
+  if (o.redo !== undefined && !o.official) throw new RangeError('--redo needs --official');
+  if (o.redo !== undefined) plan.parseRedo(o.redo);
   if (!o.remote && (o.peerIp !== undefined || o.uploadTimeout !== undefined || o.bDir !== undefined)) throw new RangeError('--peer-ip, --upload-timeout and --b-dir need --remote-k6');
   if (o.remote) o.upload = upload.uploadSettings({ peerIp: o.peerIp, env: process.env, timeout: o.uploadTimeout, bDir: o.bDir });
   plan.pacesFor(false, o.pace);
@@ -138,6 +143,7 @@ async function oneRun(entry, o, label, outRoot) {
   const gate = dockerUp ? await upload.waitForFreeMemory({ readFree: os.freemem, now: Date.now, sleep }) : { ok: false, freeGB: +(os.freemem() / GB).toFixed(2), waitedSeconds: 300, message: 'Docker did not answer within 5 minutes; start Docker Desktop first' };
   const freeBefore = os.freemem();
   const meta = { ...info, mode, run: entry.run, date: started.toISOString(), official: o.official, label, params: { vus: o.vus, warmup: o.warmup, duration: o.duration, pace: o.pace }, k6Image: plan.K6_IMAGE, freeMemoryBeforeGB: +(freeBefore / GB).toFixed(2), memoryGate: { minGB: +(upload.MIN_FREE_BYTES / GB).toFixed(2), freeGB: gate.freeGB, waitedSeconds: gate.waitedSeconds, dockerUp }, host: { cpus: os.cpus().length, totalMemoryGB: +(os.totalmem() / GB).toFixed(2), os: `${os.type()} ${os.release()}` } };
+  if (o.redo !== undefined) meta.redo = o.redo; // M7-F: replaces a run that did not count; the failed file is kept in gagal/
   const result = { meta, status: 'ok' };
   const stem = `vu${String(o.vus)}-${o.pace}-run-${String(entry.run).padStart(2, '0')}-${mode}`;
   const taken = fs.existsSync(path.join(outRoot, `${stem}.json`));
@@ -236,6 +242,8 @@ fallback: copy out\\k6-summary.json by hand to ${tmp}
     meta.freeMemoryLowestGB = +(lowest / GB).toFixed(2);
     meta.k6ExitCode = o.remote ? null : code;
     if (fs.existsSync(summaryFile)) result.k6 = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
+    // M7-F: k6 writes a summary of zeros when setup() fails; that is not a result (run 16 of 2026-11-13 was recorded `ok` this way).
+    if (result.status === 'ok' && !plan.k6HasTraffic(result.k6)) { result.status = 'k6-no-traffic'; result.error = 'the k6 summary has no measured requests (setup failed?)'; }
     // Remote only (M7-E): how long after k6 ended (k6's clock, laptop B) the summary arrived here (this clock). The window is read AT endedAt, not
     // when the file came; the lag also holds the clock difference of the two laptops, so beyond 30 s either way the window is flagged unreliable.
     let evalAt; // unix seconds; undefined = now (k6 ran here and has just ended)
@@ -259,6 +267,15 @@ fallback: copy out\\k6-summary.json by hand to ${tmp}
     result.status = 'error';
     result.error = String(error instanceof Error ? error.message : error).slice(0, 400);
   } finally {
+    // M7-F: a run that did not count keeps the tail of the logs of the services in the path (tokens removed), BEFORE `down -v` removes them.
+    if (result.status !== 'ok' && result.status !== 'refused-low-memory') {
+      try {
+        const logs = run('docker', composeArgs(mode, [...files, 'logs', '--no-color', '--tail', '150', 'gateway', 'privacy-service', 'kong', 'keycloak', 'notification-service']), { encoding: 'utf8', env: { ...composeEnvFor(mode), ...(files.includes(LAN_FILE) ? lanEnv() : {}) }, maxBuffer: 16 * 1024 * 1024 });
+        const logFile = file.replace(/.json$/, '-failure-logs.txt');
+        fs.writeFileSync(logFile, plan.redactLogs(`${logs.stdout ?? ''}${logs.stderr ?? ''}`));
+        result.failureLogs = path.relative(root, logFile);
+      } catch { /* the logs are a help, not part of the result */ }
+    }
     if (listener !== undefined) await listener.close();
     fs.rmSync(tmp, { recursive: true, force: true });
     if (!o.keep) compose(mode, ['down', '-v', '--remove-orphans'], 'ignore', files);
@@ -278,12 +295,13 @@ async function main() {
   o.startCommit = start.commit;
   const outRoot = path.join(root, 'docs', 'hasil', 'kinerja', label);
   fs.mkdirSync(outRoot, { recursive: true });
+  const redo = o.redo === undefined ? undefined : plan.redoEntry(o.redo);
   const order = o.only === undefined ? plan.alternation(o.repeats, o.first) : Array.from({ length: o.repeats }, (_, i) => ({ run: i + 1, mode: o.only }));
   if (order.some((e) => e.mode !== 'baseline' && e.mode !== 'proposed')) throw new RangeError('mode must be baseline or proposed');
   // An official session runs each pace as its own alternating set; the pace never changes inside a set.
-  for (const pace of plan.pacesFor(o.official, o.pace)) {
+  for (const pace of redo === undefined ? plan.pacesFor(o.official, o.pace) : [redo.pace]) {
     const set = { ...o, pace };
-    for (const entry of order) {
+    for (const entry of redo === undefined ? order : [{ run: redo.run, mode: redo.mode }]) {
       if ((await oneRun(entry, set, label, outRoot)) !== 'ok') {
         if (o.official) process.stderr.write(`the official session is INCOMPLETE: stopped in the ${pace} set
 `);
