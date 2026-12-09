@@ -18,6 +18,10 @@ const plan = require('../../scripts/perf/plan.cjs') as {
   isOfficialShape: (p: { vus: number; warmup: string; duration: string; pace: string }) => boolean;
   k6DockerArgs: (o: Record<string, unknown>) => string[];
   resourceQueries: (windowSeconds: number) => Record<string, string>;
+  parseRedo: (spec: string) => { pace: string; run: number };
+  redoEntry: (spec: string) => { pace: string; run: number; mode: string };
+  k6HasTraffic: (k6: unknown) => boolean;
+  redactLogs: (text: string) => string;
 };
 
 interface ComposeService {
@@ -270,5 +274,63 @@ describe('NFR-18 monitoring (cAdvisor, Prometheus, Grafana)', () => {
     expect(q['memoryBytesPeak']).toContain('max_over_time');
     for (const expr of Object.values(q))
       expect(expr).toContain('container_label_com_docker_compose_service');
+  });
+});
+
+describe('M7-F redo of one official run', () => {
+  it('M7-F parses pace:run and rejects anything else', () => {
+    expect(plan.parseRedo('realistic:6')).toEqual({ pace: 'realistic', run: 6 });
+    expect(plan.parseRedo('saturation:1')).toEqual({ pace: 'saturation', run: 1 });
+    for (const bad of [
+      'realistic:0',
+      'realistic:11',
+      'realistic',
+      'x:3',
+      'realistic:1.5',
+      'realistic:06 ',
+    ])
+      expect(() => plan.parseRedo(bad)).toThrow(RangeError);
+  });
+
+  it('M7-F the redo keeps the mode the alternation gave that run (run 6 is proposed, run 5 baseline)', () => {
+    expect(plan.redoEntry('realistic:6')).toEqual({ pace: 'realistic', run: 6, mode: 'proposed' });
+    expect(plan.redoEntry('saturation:5')).toEqual({
+      pace: 'saturation',
+      run: 5,
+      mode: 'baseline',
+    });
+  });
+
+  it('M7-F a summary without measured traffic is not a result (the empty run 16 of 2026-11-13)', () => {
+    const withCount = (count: number): unknown => ({
+      metrics: { 'http_reqs{scenario:measure,target:kong}': { count, rate: 1 } },
+    });
+    expect(plan.k6HasTraffic(withCount(28645))).toBe(true);
+    expect(plan.k6HasTraffic(withCount(0))).toBe(false);
+    expect(plan.k6HasTraffic({ metrics: {} })).toBe(false);
+    expect(plan.k6HasTraffic(undefined)).toBe(false);
+    expect(plan.k6HasTraffic({})).toBe(false);
+  });
+
+  it('M7-F failure logs lose bearer tokens and JWT-shaped strings before they are written', () => {
+    const jwt = ['eyJhbGciOiJSUzI1NiJ9', 'eyJzdWIiOiJ4In0', 'c2lnbmF0dXJl'].join('.');
+    const out = plan.redactLogs(`GET /x authorization: Bearer abc123 token=${jwt} ok`);
+    expect(out).not.toContain('abc123');
+    expect(out).not.toContain(jwt);
+    expect(out).toContain('ok');
+  });
+
+  it('M7-F the runner takes --redo only with --official, runs one entry, refuses an empty summary and keeps failure logs', () => {
+    const runner = read('scripts', 'perf', 'run.cjs');
+    for (const text of [
+      "a === '--redo'",
+      '--redo needs --official',
+      'plan.redoEntry',
+      'plan.k6HasTraffic',
+      "'k6-no-traffic'",
+      'plan.redactLogs',
+      'meta.redo',
+    ])
+      expect(runner).toContain(text);
   });
 });
