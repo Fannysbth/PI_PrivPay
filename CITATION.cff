@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: 'If you use this software, please cite it using the metadata below.'
+title: 'PrivPay: Privacy-by-Design E-Wallet Microservices Prototype with Dynamic Pseudonymization'
+type: software
+authors:
+  - family-names: Panjaitan
+    given-names: Fanny Elisabeth
+    affiliation: Universitas Gadjah Mada
+  - family-names: Najib
+    given-names: Warsun
+    name-suffix: 'Dr., S.T., M.Sc.'
+    affiliation: Universitas Gadjah Mada
+repository-code: 'https://github.com/Fannysbth/PI_PrivPay'
+license: MIT
+abstract: >-
+  Research prototype of an e-wallet built as microservices that applies
+  Privacy-by-Design through context-aware, purpose-bound dynamic
+  pseudonymization. Downstream services (transaction, fraud, notification,
+  reconciliation) operate on pseudonyms only; raw identity is held by a single
+  Privacy Service. Two comparison modes (baseline and proposed) run on the same
+  codebase. All test data is fictitious.
+keywords:
+  - privacy-by-design
+  - pseudonymization
+  - microservices
+  - e-wallet
+  - NestJS
